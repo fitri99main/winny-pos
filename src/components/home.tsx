@@ -296,6 +296,91 @@ function Home() {
     return payload;
   };
 
+  const syncProductsByIngredient = async (ingredientId: number | string) => {
+    try {
+      const numIngId = Number(ingredientId);
+      if (!numIngId) return [];
+
+      // 1. Find all products that have recipes using this ingredient
+      const { data: links } = await supabase
+        .from('product_recipes')
+        .select('product_id')
+        .eq('ingredient_id', numIngId);
+
+      const syncedProductNames: string[] = [];
+
+      if (links && links.length > 0) {
+        const uniqueProdIds = Array.from(new Set(links.map(l => l.product_id)));
+        
+        for (const prodId of uniqueProdIds) {
+          // Fetch ALL recipe ingredients for this product
+          const { data: pRecipes } = await supabase
+            .from('product_recipes')
+            .select('ingredient_id, amount')
+            .eq('product_id', prodId);
+
+          if (!pRecipes || pRecipes.length === 0) continue;
+
+          // Fetch stock of all ingredients in this recipe
+          const reqIngIds = pRecipes.map(r => r.ingredient_id);
+          const { data: ings } = await supabase
+            .from('ingredients')
+            .select('id, current_stock')
+            .in('id', reqIngIds);
+
+          const stockMap = new Map((ings || []).map(i => [i.id, Number(i.current_stock) || 0]));
+
+          let minPortions = Infinity;
+          for (const r of pRecipes) {
+            const reqAmount = Number(r.amount) || 0;
+            if (reqAmount > 0) {
+              const ingStock = stockMap.get(r.ingredient_id) ?? 0;
+              const portions = Math.floor(Math.max(0, ingStock) / reqAmount);
+              if (portions < minPortions) {
+                minPortions = portions;
+              }
+            }
+          }
+
+          const finalStock = minPortions === Infinity ? 0 : minPortions;
+          await supabase.from('products').update({ stock: finalStock }).eq('id', prodId);
+
+          const { data: p } = await supabase.from('products').select('name').eq('id', prodId).single();
+          if (p) syncedProductNames.push(`${p.name} (${finalStock} porsi)`);
+        }
+      }
+
+      // 2. Direct match fallback (products WITHOUT any recipe that match ingredient name/code 1:1)
+      const { data: ing } = await supabase.from('ingredients').select('name, code, current_stock').eq('id', numIngId).single();
+      if (ing) {
+        const { data: matchProds } = await supabase
+          .from('products')
+          .select('id, name')
+          .or(`name.ilike.${ing.name}${ing.code ? `,code.ilike.${ing.code}` : ''}`);
+
+        if (matchProds) {
+          for (const mp of matchProds) {
+            const { count } = await supabase
+              .from('product_recipes')
+              .select('*', { count: 'exact', head: true })
+              .eq('product_id', mp.id);
+
+            if (!count || count === 0) {
+              const directStock = Math.max(0, Number(ing.current_stock) || 0);
+              await supabase.from('products').update({ stock: directStock }).eq('id', mp.id);
+              syncedProductNames.push(`${mp.name} (${directStock})`);
+            }
+          }
+        }
+      }
+
+      return syncedProductNames;
+    } catch (err) {
+      console.error('Error in syncProductsByIngredient:', err);
+      return [];
+    }
+  };
+
   const handleIngredientCRUD = async (action: 'create' | 'update' | 'delete' | 'delete_movement' | 'update_movement', data: any) => {
     try {
       if (action === 'create') {
@@ -345,6 +430,7 @@ function Home() {
               }]);
             }
           }
+          await syncProductsByIngredient(id);
         }
 
         setInventoryIngredients(prev =>
@@ -383,18 +469,8 @@ function Home() {
             
             await supabase.from('ingredients').update({ current_stock: newStock }).eq('id', movement.ingredient_id);
             
-            // 3. Sync to linked products (via Recipe OR Name Match)
-            const { data: links } = await supabase.from('product_recipes').select('product_id, amount').eq('ingredient_id', movement.ingredient_id);
-            if (links && links.length > 0) {
-              for (const link of links) {
-                if (Number(link.amount) === 1) {
-                  await supabase.from('products').update({ stock: newStock }).eq('id', link.product_id);
-                }
-              }
-            } else {
-              // No recipe found, try Smart Sync via Name Match
-              await supabase.from('products').update({ stock: newStock }).eq('name', movement.ingredient_name);
-            }
+            // 3. Smart Sync to Products (Bottleneck for recipes, or direct 1:1 match)
+            await syncProductsByIngredient(movement.ingredient_id);
           }
           
           setInventoryHistory(prev => prev.filter(m => m.id !== data.id));
@@ -439,17 +515,8 @@ function Home() {
         const { error: updateIngError } = await supabase.from('ingredients').update({ current_stock: currentStock }).eq('id', oldMov.ingredient_id);
         if (updateIngError) throw updateIngError;
 
-        // 3. Smart Sync to Products
-        const { data: links } = await supabase.from('product_recipes').select('product_id, amount').eq('ingredient_id', oldMov.ingredient_id);
-        if (links && links.length > 0) {
-          for (const link of links) {
-            if (Number(link.amount) === 1) {
-              await supabase.from('products').update({ stock: currentStock }).eq('id', link.product_id);
-            }
-          }
-        } else {
-          await supabase.from('products').update({ stock: currentStock }).eq('name', oldMov.ingredient_name);
-        }
+        // 3. Smart Sync to Products (Bottleneck for recipes, or direct 1:1 match)
+        await syncProductsByIngredient(oldMov.ingredient_id);
 
         toast.success('Mutasi berhasil diperbarui & stok disesuaikan');
       }
@@ -541,57 +608,13 @@ function Home() {
 
         if (updateError) throw updateError;
 
-        // Smart Sync: Link by Recipe OR Name Match
+        // Smart Sync: Link by Recipe (Bottleneck) OR Name Match
         try {
-          const { data: links } = await supabase.from('product_recipes').select('product_id, amount').eq('ingredient_id', ingredientId);
-          let syncedIds = new Set();
-
-          if (links) {
-            for (const link of links) {
-              if (Number(link.amount) === 1) {
-                await supabase.from('products').update({ stock: newStock }).eq('id', link.product_id);
-                syncedIds.add(link.product_id);
-              }
-            }
-          }
-
-          // Fallback Name Match (Improved syntax)
-          const { data: matches } = await supabase.from('products')
-            .select('id, name')
-            .or(`name.ilike.${ingredientName},code.ilike.${ingredientName}`)
-            .eq('branch_id', currentBranchId);
-          
-          let syncedNames: string[] = [];
-          
-          // Smart Portion Sync: Update product stock based on ingredient stock / recipe amount
-          if (links && links.length > 0) {
-            for (const link of links) {
-                const amount = Number(link.amount) || 0;
-                if (amount > 0) {
-                    // Calculate available portions: floor(total_stock / amount_per_portion)
-                    const portionCount = Math.floor(newStock / amount);
-                    await supabase.from('products').update({ stock: portionCount }).eq('id', link.product_id);
-                    syncedIds.add(link.product_id);
-                    
-                    // Fetch name for notification
-                    const { data: p } = await supabase.from('products').select('name').eq('id', link.product_id).single();
-                    if (p) syncedNames.push(`${p.name} (${portionCount} porsi)`);
-                }
-            }
-          }
-
-          if (matches) {
-            for (const m of matches) {
-              if (!syncedIds.has(m.id)) {
-                await supabase.from('products').update({ stock: newStock }).eq('id', m.id);
-                syncedNames.push(m.name);
-              }
-            }
-          }
+          const syncedNames = await syncProductsByIngredient(ingredientId);
 
           if (syncedNames.length > 0) {
             toast.success('Stok & Porsi Diperbarui', {
-              description: `Berhasil update porsi: ${Array.from(new Set(syncedNames)).join(', ')}`,
+              description: `Berhasil update porsi riil: ${Array.from(new Set(syncedNames)).slice(0, 3).join(', ')}${syncedNames.length > 3 ? '...' : ''}`,
               duration: 5000
             });
           } else {
@@ -1837,16 +1860,16 @@ function Home() {
                 user: profileName || user?.user_metadata?.name || 'System'
               }]);
 
-              // Sync to Products
-              const { data: links } = await supabase.from('product_recipes').select('product_id, amount').eq('ingredient_id', ingredient.id);
-              if (links && links.length > 0) {
-                for (const link of links) {
-                  if (Number(link.amount) === 1) {
-                    await supabase.from('products').update({ stock: newStock, cost: buyPrice }).eq('id', link.product_id);
-                  }
+              // Sync to Products (Bottleneck for recipes, or direct 1:1 match)
+              await syncProductsByIngredient(ingredient.id);
+
+              // Update product cost ONLY if product name matches ingredient name exactly and has no composite recipe
+              const { data: exactProd } = await supabase.from('products').select('id').eq('name', ingredient.name).maybeSingle();
+              if (exactProd) {
+                const { count } = await supabase.from('product_recipes').select('*', { count: 'exact', head: true }).eq('product_id', exactProd.id);
+                if (!count || count === 0) {
+                  await supabase.from('products').update({ cost: buyPrice }).eq('id', exactProd.id);
                 }
-              } else {
-                await supabase.from('products').update({ stock: newStock, cost: buyPrice }).eq('name', ingredient.name);
               }
             } else {
               console.log(`[StockSync] Item ${item.name} already synced for this PO, skipping stock update.`);

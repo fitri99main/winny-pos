@@ -1782,6 +1782,10 @@ export default function POSScreen() {
     };
 
     var addToCart = React.useCallback(function(product) {
+        if (product && (product.is_stock_ready === false || (product.stock !== undefined && product.stock <= 0))) {
+            Alert.alert('Stok Habis', 'Produk "' + (product.name || '') + '" sedang kehabisan stok.');
+            return;
+        }
         var normalizedProduct = normalizeCartItem(product);
         if (!normalizedProduct) return;
 

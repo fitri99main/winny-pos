@@ -26,13 +26,18 @@ export const ProductTile = memo(function ProductTile({ product, onAddToCart }: P
 
   const activeImage = imageSources[imageIndex];
   const hasImage = Boolean(activeImage);
+  const isOutOfStock = (product.stock !== undefined && product.stock <= 0) || product.is_stock_ready === false;
 
   return (
     <motion.button
-      whileTap={{ scale: 0.95 }}
+      whileTap={isOutOfStock ? undefined : { scale: 0.95 }}
       transition={{ duration: 0.15, type: 'spring', stiffness: 400 }}
-      onClick={() => onAddToCart(product)}
-      className="relative flex h-full min-w-0 flex-col overflow-hidden rounded-2xl bg-white soft-shadow transition-shadow duration-200 group hover:shadow-lg"
+      onClick={() => {
+        if (isOutOfStock) return;
+        onAddToCart(product);
+      }}
+      disabled={isOutOfStock}
+      className={`relative flex h-full min-w-0 flex-col overflow-hidden rounded-2xl bg-white soft-shadow transition-shadow duration-200 group ${isOutOfStock ? 'opacity-60 cursor-not-allowed' : 'hover:shadow-lg'}`}
     >
       <div className="relative aspect-square min-h-[104px] overflow-hidden bg-gray-50">
         {hasImage ? (
@@ -69,7 +74,7 @@ export const ProductTile = memo(function ProductTile({ product, onAddToCart }: P
         )}
         
       </div>
-      {(product.stock === 0 && !product.is_stock_ready) && (
+      {isOutOfStock && (
         <div className="absolute inset-0 bg-gray-900/60 flex items-center justify-center">
           <span className="text-white font-bold text-sm px-4 py-2 bg-red-500 rounded-lg">
             Out of Stock

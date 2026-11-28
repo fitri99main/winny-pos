@@ -561,8 +561,8 @@ export function CashierInterface({
 
   // Add to cart
   const handleAddToCart = useCallback((product: Product) => {
-    if (product.stock === 0 && product.is_stock_ready === false) {
-      toast.error('Produk kehabisan stok');
+    if (product.is_stock_ready === false || (product.stock !== undefined && product.stock <= 0)) {
+      toast.error(`Produk "${product.name}" kehabisan stok`);
       return;
     }
 

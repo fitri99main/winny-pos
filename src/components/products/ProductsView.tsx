@@ -593,7 +593,22 @@ export function ProductsView({
 
                                                 const hasRecipe = p.recipe && p.recipe.length > 0;
                                                 const isSynced = (!!linkedIng || hasRecipe) && p.is_stock_ready !== false;
-                                                const displayStock = (isSynced && !hasRecipe && !!linkedIng) ? linkedIng.current_stock : (p.stock || 0);
+                                                let displayStock = p.stock || 0;
+                                                if (hasRecipe) {
+                                                    let minPortions = Infinity;
+                                                    for (const r of (p.recipe || [])) {
+                                                        const ing = (ingredients || []).find(i => i.id === r.ingredientId);
+                                                        if (ing) {
+                                                            const portions = Math.floor(Math.max(0, Number(ing.current_stock) || 0) / (Number(r.amount) || 1));
+                                                            if (portions < minPortions) minPortions = portions;
+                                                        }
+                                                    }
+                                                    if (minPortions !== Infinity) {
+                                                        displayStock = minPortions;
+                                                    }
+                                                } else if (isSynced && linkedIng) {
+                                                    displayStock = linkedIng.current_stock;
+                                                }
                                                 const isLow = displayStock <= (p.min_stock ?? 5);
                                                 const lowIngredientsList = (p.recipe || []).map(r => {
                                                     const ing = (ingredients || []).find(i => i.id === r.ingredientId);
